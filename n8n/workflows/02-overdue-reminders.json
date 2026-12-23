@@ -1,0 +1,229 @@
+{
+  "id": "lendloopOverdue1",
+  "name": "LendLoop: daily overdue reminders",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "b867d8ee-576f-556e-b288-02adbd87d1bd",
+      "name": "Every day at 08:00 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// HMAC-SHA256 over `${timestamp}.${METHOD}.${path}.${body}`, same scheme as convex/lib/hmac.ts.\nconst crypto = require('crypto');\nfunction signRequest(secret, method, path, body) {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\n  return { 'X-LendLoop-Timestamp': timestamp, 'X-LendLoop-Signature': `v1=${digest}` };\n}\n\nconst secret = $env.LENDLOOP_N8N_SECRET;\nconst base = $env.LENDLOOP_CONVEX_SITE_URL; // e.g. https://happy-animal-123.convex.site\nif (!secret || !base) throw new Error('LENDLOOP_N8N_SECRET and LENDLOOP_CONVEX_SITE_URL must be set');\nconst path = '/automation/overdue-loans';\nreturn [{ json: { url: base.replace(/\\/$/, '') + path, headers: signRequest(secret, 'GET', path, '') } }];\n"
+      },
+      "id": "c8c1750d-375e-5364-9786-6f81475814d5",
+      "name": "Sign request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c08eea5d-71bf-5b21-803b-cee89bb7072e",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per overdue loan. No loans -> no items -> the workflow ends quietly.\nconst { date, loans } = $json;\nreturn (loans || []).map((loan) => ({ json: { ...loan, reminderDate: date } }));\n"
+      },
+      "id": "98401a96-440a-555b-816d-4edd13cc29b7",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock reminder (log). Replace with an Email/Slack node using n8n credentials.\n// A failure here is recorded as \"failed\" in Convex instead of being lost.\ntry {\n  const first = ($json.borrower.name || 'there').split(' ')[0];\n  const days = $json.daysOverdue;\n  const text = `Hi ${first}, the ${$json.toolName} was due back on ${$json.dueDate} (${days} day${days === 1 ? '' : 's'} ago). Please return it or contact the lender.`;\n  console.log(`[LendLoop reminder] to=${$json.borrower.email ?? '(no email on file)'} text=\"${text}\"`);\n  return { json: { loanId: $json.loanId, reminderDate: $json.reminderDate, status: 'sent' } };\n} catch (error) {\n  return { json: { loanId: $json.loanId, reminderDate: $json.reminderDate, status: 'failed', detail: String(error.message).slice(0, 200) } };\n}\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "77b8fa88-9002-5a7a-817e-e1b8b2604cfa",
+      "name": "Send reminder (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// HMAC-SHA256 over `${timestamp}.${METHOD}.${path}.${body}`, same scheme as convex/lib/hmac.ts.\nconst crypto = require('crypto');\nfunction signRequest(secret, method, path, body) {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\n  return { 'X-LendLoop-Timestamp': timestamp, 'X-LendLoop-Signature': `v1=${digest}` };\n}\n\nconst secret = $env.LENDLOOP_N8N_SECRET;\nconst base = $env.LENDLOOP_CONVEX_SITE_URL;\nconst path = '/automation/reminders';\n// The exact string that is signed is the exact string that is sent (raw body).\nconst body = JSON.stringify({ loanId: $json.loanId, reminderDate: $json.reminderDate, status: $json.status, detail: $json.detail });\nreturn { json: { url: base.replace(/\\/$/, '') + path, body, headers: signRequest(secret, 'POST', path, body) } };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "c0b67b47-03a5-528b-b402-f57eb1f78eb4",
+      "name": "Sign write-back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "0f741ad1-b996-5d63-8dd9-a8384398319a",
+      "name": "Record reminder in Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Surface any rejected write-back as a workflow error (-> error workflow), never silently.\nconst failures = $input.all().filter((item) => item.json.ok !== true);\nif (failures.length) throw new Error(`${failures.length} reminder write-back(s) rejected: ${JSON.stringify(failures.map((f) => f.json))}`);\nreturn [{ json: { recorded: $input.all().length, duplicates: $input.all().filter((i) => i.json.duplicate).length } }];\n"
+      },
+      "id": "9cfab5eb-46fa-59af-ba05-6bb5c29b8344",
+      "name": "Check write-backs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every day at 08:00 UTC": {
+      "main": [
+        [
+          {
+            "node": "Sign request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Send reminder (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder (mock)": {
+      "main": [
+        [
+          {
+            "node": "Sign write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign write-back": {
+      "main": [
+        [
+          {
+            "node": "Record reminder in Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record reminder in Convex": {
+      "main": [
+        [
+          {
+            "node": "Check write-backs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "lendloopErrorWf1"
+  },
+  "pinData": {},
+  "tags": []
+}

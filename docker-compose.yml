@@ -1,0 +1,26 @@
+# Self-hosted n8n for LendLoop's automations.
+#   cp n8n/.env.example n8n/.env   # fill in the secrets
+#   docker compose up -d
+#   docker compose exec n8n n8n import:workflow --separate --input=/workflows
+#   then activate the two LendLoop workflows in the n8n UI (http://localhost:5678)
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    env_file: ./n8n/.env
+    environment:
+      GENERIC_TIMEZONE: UTC
+      TZ: UTC
+      # The Code nodes read secrets from env vars and sign with Node's crypto module.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+volumes:
+  n8n_data:

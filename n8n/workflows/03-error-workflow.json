@@ -1,0 +1,50 @@
+{
+  "id": "lendloopErrorWf1",
+  "name": "LendLoop: error workflow",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "3ee059b3-ac8c-5f6c-b8d2-563706b4539b",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Makes failed runs visible. Logs only workflow/node/error metadata, never payload data.\nconst e = $json;\nconst summary = {\n  workflow: e.workflow?.name,\n  node: e.execution?.lastNodeExecuted,\n  error: e.execution?.error?.message,\n  executionUrl: e.execution?.url,\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop automation failure]', JSON.stringify(summary));\n// Swap/extend with a Slack or Email node (n8n credentials) to page a human.\nreturn [{ json: summary }];\n"
+      },
+      "id": "f6787569-96b1-5d27-9412-1e1733ca7071",
+      "name": "Alert (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Alert (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "tags": []
+}

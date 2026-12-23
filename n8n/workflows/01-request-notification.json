@@ -1,0 +1,269 @@
+{
+  "id": "lendloopRequest1",
+  "name": "LendLoop: request notifications",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-requests",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "e92d20fc-70eb-55e8-bd84-4a1500891c90",
+      "name": "Convex webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "6f2097b4-2074-5545-a4f8-6b801d2808a7"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verifies the Convex -> n8n webhook signature on the RAW body before trusting anything in it.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) throw new Error('LENDLOOP_WEBHOOK_SECRET is not set');\nconst path = $env.LENDLOOP_WEBHOOK_PATH || '/webhook/lendloop-requests';\nconst MAX_SKEW_SECONDS = 300;\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'] || '';\nconst eventId = headers['x-lendloop-event-id'] || '';\nconst raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n\nconst reject = (reason) => [{ json: { valid: false, reason } }];\nif (!timestamp || !signature) return reject('missing_signature');\nif (Math.abs(Date.now() / 1000 - Number(timestamp)) > MAX_SKEW_SECONDS) return reject('stale_timestamp');\n\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.POST.${path}.${raw}`).digest('hex');\nconst a = Buffer.from(expected);\nconst b = Buffer.from(signature);\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return reject('bad_signature');\n\nconst payload = JSON.parse(raw);\nif (payload.eventId !== eventId) return reject('event_id_mismatch');\n\n// Replay / retry protection: remember delivered event ids for 7 days (workflow static data).\nconst store = $getWorkflowStaticData('global');\nstore.delivered = store.delivered || {};\nconst weekAgo = Date.now() - 7 * 86400000;\nfor (const [id, at] of Object.entries(store.delivered)) if (at < weekAgo) delete store.delivered[id];\nconst duplicate = Boolean(store.delivered[eventId]);\n\nreturn [{ json: { valid: true, duplicate, eventId, payload } }];\n"
+      },
+      "id": "fe212297-5f5a-5ae1-94a5-1dbbaabd4613",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "e5847811-43fe-5a88-9cb4-fbab4bd34124",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "052ae603-564f-50c2-a31b-74a978c94d3e",
+      "name": "Reject (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.duplicate }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "97b30d54-c87d-562b-99fa-fe44f59913a5",
+      "name": "Already delivered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        660,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, duplicate: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "6d84e6d1-da9a-5102-8bab-9a983d316d01",
+      "name": "Acknowledge duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Uses only the fields it needs: recipient name/email, tool name, dates, event.\nconst { payload } = $json;\nconst first = (payload.recipient.name || 'there').split(' ')[0];\nconst who = payload.counterpartFirstName || 'A neighbor';\nconst dates = `${payload.startDate} to ${payload.endDate}`;\nconst messages = {\n  requested: `${who} would like to borrow your ${payload.toolName} (${dates}). Open LendLoop to approve or decline.`,\n  approved: `Good news: ${who} approved your request for the ${payload.toolName} (${dates}).`,\n  declined: `Your request for the ${payload.toolName} (${dates}) was declined.`,\n  cancelled: `${who} cancelled their request for your ${payload.toolName} (${dates}).`,\n  returned: `${who} marked the ${payload.toolName} as returned. Thanks for borrowing responsibly.`,\n};\nconst text = messages[payload.event];\nif (!text) throw new Error(`Unknown event: ${payload.event}`);\nreturn [{ json: {\n  eventId: $json.eventId,\n  to: payload.recipient.email,\n  subject: `LendLoop: ${payload.toolName}`,\n  text: `Hi ${first}, ${text}`,\n} }];\n"
+      },
+      "id": "ec6a6781-52aa-5dd0-8203-d9c27cce212d",
+      "name": "Build notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock delivery: logs the notification. Swap this node for an Email (SMTP), Slack or\n// Discord node that uses n8n credentials; the input already has to / subject / text.\nconst n = $json;\nconsole.log(`[LendLoop notification] to=${n.to ?? '(no email on file)'} subject=\"${n.subject}\" text=\"${n.text}\"`);\nreturn [{ json: { eventId: n.eventId, delivered: true, channel: 'log' } }];\n"
+      },
+      "id": "95828103-2ce7-5770-9a27-fd218d7728d8",
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only mark the event as delivered after the notification succeeded, so a failure\n// returns 5xx to Convex and Convex retries the same (deduplicated) event.\nconst store = $getWorkflowStaticData('global');\nstore.delivered = store.delivered || {};\nstore.delivered[$json.eventId] = Date.now();\nreturn [{ json: { ok: true } }];\n"
+      },
+      "id": "5aebd876-0a8a-5539-8bdd-0d6a75d6b8a7",
+      "name": "Mark delivered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "931cee6a-6368-5508-8e86-df949fbf78dc",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Convex webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Already delivered?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already delivered?": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build notification": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Mark delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark delivered": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "lendloopErrorWf1"
+  },
+  "pinData": {},
+  "tags": []
+}
